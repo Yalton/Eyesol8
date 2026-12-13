@@ -9,7 +9,7 @@ tests/fixtures/godot_scene/.godot/
 .dolt/
 *.db
 .beads-credential-key
-.beads/proxieddb/
+.beads/
 *.gate.lock*
 
 # Local agent and editor tooling
