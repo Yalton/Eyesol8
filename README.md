@@ -185,6 +185,11 @@ uv run pytest
 tests are skipped until the `eyesol8` image is built, and test the image as it
 was last built.
 
+Tests skip when a program they need is missing. CI installs everything except
+gamescope, which needs a GPU, and the `eyesol8` image. Its pytest run names
+those two as the only allowed skips (`--only-skip`) and fails on any other. The
+gamescope and container tests therefore run only on a machine set up for them.
+
 Work is tracked in beads (`bd ready`).
 
 ## License

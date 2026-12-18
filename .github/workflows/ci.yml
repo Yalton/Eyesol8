@@ -22,3 +22,38 @@ jobs:
           tests/test_session.py::test_logs_ring_buffer_filters
           tests/test_xvfb.py::test_unknown_backend_is_rejected
           tests/test_xvfb.py::test_missing_xvfb_raises_clear_error
+
+  display-test:
+    runs-on: ubuntu-latest
+    # Ubuntu 24.04's cage is too old to set the output size.
+    container:
+      image: fedora:43
+      options: --init
+    steps:
+      # First, because checkout needs git, and on Gitea also nodejs.
+      - name: Install display programs
+        run: >-
+          dnf -y install --setopt=install_weak_deps=False
+          git nodejs uv unzip procps-ng
+          xorg-x11-server-Xvfb cage grim wtype mesa-dri-drivers
+          python3-gobject gobject-introspection gtk4 cairo-gobject adwaita-icon-theme dejavu-sans-fonts fontconfig
+          libXcursor libXinerama libXi libXrandr libxkbcommon libxkbcommon-x11
+          alsa-lib pulseaudio-libs
+      - name: Install Godot
+        run: |
+          curl -fsSL --retry 3 -o /tmp/godot.zip https://github.com/godotengine/godot/releases/download/4.6-stable/Godot_v4.6-stable_linux.x86_64.zip
+          echo "6bcc59dfd1d670e918c77eae06e82b9dc5699de13d353dc3a4b3b6b307b6dc06  /tmp/godot.zip" | sha256sum -c
+          unzip -q /tmp/godot.zip -d /tmp/godot
+          install /tmp/godot/Godot_v4.6-stable_linux.x86_64 /usr/local/bin/godot
+      - uses: actions/checkout@v4
+      - name: Install test dependencies
+        run: |
+          uv python install  # Fedora's uv does not fetch Python by itself
+          uv sync --locked
+      # gamescope needs a GPU and the image needs Docker, neither of which this
+      # container has. A test that skips for any other reason fails.
+      - name: All tests that need no GPU or Docker
+        run: >-
+          uv run pytest -q -rs
+          --only-skip "gamescope not on PATH"
+          --only-skip "needs Docker and the eyesol8 image"
