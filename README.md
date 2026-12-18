@@ -166,7 +166,7 @@ codex mcp add eyesol8 -- ssh -T -o BatchMode=yes -o ServerAliveInterval=15 linux
   progress finishes first. If the network vanishes without closing the
   connection (a sleeping laptop, lost Wi-Fi), a default SSH server may not
   notice for hours. Idle sessions still stop after 30 minutes. To clean up in
-  under a minute, an administrator can add this to the Linux machine's
+  about a minute, an administrator can add this to the Linux machine's
   `sshd_config` and reload sshd:
 
   ```
