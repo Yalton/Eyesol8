@@ -1,7 +1,8 @@
 """The server in its container, started by scripts/eyesol8-container.
 
-The end-to-end tests need Docker and a built image (docker build -t eyesol8 .)
-and are skipped otherwise. They run on macOS as well as Linux.
+The end-to-end tests need Docker and a built image (docker build -t eyesol8 .,
+or the one EYESOL8_IMAGE names) and are skipped otherwise. They run on macOS as
+well as Linux.
 """
 
 import base64
@@ -26,7 +27,7 @@ RED, GREEN = (255, 0, 0), (0, 255, 0)
 def _has_image() -> bool:
     if shutil.which("docker") is None:
         return False
-    probe = ["docker", "image", "inspect", "eyesol8"]
+    probe = ["docker", "image", "inspect", os.environ.get("EYESOL8_IMAGE", "eyesol8")]
     return subprocess.run(probe, capture_output=True, check=False).returncode == 0
 
 
@@ -171,6 +172,43 @@ def test_gtk4_on_wlroots(client, project):
     client.call("display_wait", session_id=sid, log_regex=r"^CLICK \(100\.0, 120\.0\) button 1$")
     client.wait_for_color(sid, GREEN)
     client.call("display_stop", session_id=sid)
+
+
+@needs_image
+def test_csharp_godot_project_is_built_in_a_private_copy(client, project):
+    source = project / "csharp"
+    shutil.copytree(FIXTURES / "godot_csharp", source)
+    (source / "obj").mkdir()
+    (source / "obj" / "from-the-mac").touch()
+
+    def files() -> dict[str, bytes]:
+        return {str(f): f.read_bytes() for f in source.rglob("*") if f.is_file()}
+
+    before = files()
+    build_and_run = "ls obj; dotnet build && godot --headless --import && exec godot"
+    command = ["project-copy", str(source), "sh", "-c", build_and_run]
+
+    def start() -> str:
+        return client.call("display_start", command=command, width=640, height=360)[
+            "structuredContent"
+        ]["session_id"]
+
+    sid = start()
+    client.call("display_wait", session_id=sid, log_regex="^C# ready on .NET 8", timeout=120)
+    client.wait_for_color(sid, RED)
+    client.call("display_input", session_id=sid, actions=[{"click": [100, 120]}])
+    client.call("display_wait", session_id=sid, log_regex=r"^CLICK \(100")
+    client.wait_for_color(sid, GREEN)
+    logs = client.call("display_logs", session_id=sid)["structuredContent"]["lines"]
+    assert "from-the-mac" not in logs
+    client.call("display_stop", session_id=sid)
+    assert files() == before
+
+    # The next run picks up an edit.
+    script = source / "Main.cs"
+    script.write_text(script.read_text().replace("C# ready", "C# edited"))
+    sid = start()
+    client.call("display_wait", session_id=sid, log_regex="^C# edited", timeout=120)
 
 
 @needs_image
