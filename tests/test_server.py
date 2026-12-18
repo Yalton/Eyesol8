@@ -1,13 +1,18 @@
 import base64
 import io
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import anyio
-from conftest import FIXTURE, needs_gamescope, needs_godot
+import pytest
+from conftest import FIXTURE, needs_gamescope, needs_godot, needs_xvfb
 from mcp import Client
 from mcp.client.stdio import StdioServerParameters
 from PIL import Image
+
+from eyesol8.server import _default_backend
 
 REPO = Path(__file__).parent.parent
 TOOLS = {
@@ -22,11 +27,11 @@ TOOLS = {
 }
 
 
-def server_params() -> StdioServerParameters:
+def server_params(**env) -> StdioServerParameters:
     return StdioServerParameters(
         command="uv",
         args=["run", "--directory", str(REPO), "eyesol8"],
-        env={k: v for k, v in os.environ.items() if k not in ("VIRTUAL_ENV",)},
+        env={k: v for k, v in os.environ.items() if k not in ("VIRTUAL_ENV",)} | env,
     )
 
 
@@ -121,5 +126,56 @@ def test_server_stops_sessions_on_exit(no_leaks):
     async def run():
         async with Client(server_params(), read_timeout_seconds=60) as client:
             await call(client, "display_start", {"command": ["sleep", "60"]})
+
+    anyio.run(run)
+
+
+def test_default_backend_valid(monkeypatch):
+    monkeypatch.setenv("EYESOL8_DEFAULT_BACKEND", "xvfb")
+    assert _default_backend() == "xvfb"
+
+
+def test_default_backend_unset(monkeypatch):
+    monkeypatch.delenv("EYESOL8_DEFAULT_BACKEND", raising=False)
+    assert _default_backend() == "gamescope"
+
+
+def test_default_backend_empty(monkeypatch):
+    monkeypatch.setenv("EYESOL8_DEFAULT_BACKEND", "   ")
+    assert _default_backend() == "gamescope"
+
+
+def test_default_backend_invalid(monkeypatch):
+    monkeypatch.setenv("EYESOL8_DEFAULT_BACKEND", "tcx")
+    with pytest.raises(ValueError, match="'tcx'.*gamescope, xvfb, wlroots"):
+        _default_backend()
+
+
+def test_invalid_default_backend_stops_the_server():
+    result = subprocess.run(
+        [sys.executable, "-c", "from eyesol8.server import main; main()"],
+        env={**os.environ, "EYESOL8_DEFAULT_BACKEND": "tcx"},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert result.stderr.startswith("eyesol8: unknown default backend 'tcx'")
+
+
+@needs_xvfb
+def test_display_start_uses_the_configured_default_backend(no_leaks):
+    async def run():
+        params = server_params(EYESOL8_DEFAULT_BACKEND="xvfb")
+        async with Client(params, read_timeout_seconds=60) as client:
+            await call(client, "display_start", {"command": ["sleep", "60"]})
+            listed = (await call(client, "display_list")).structured_content["result"]
+            assert [s["backend"] for s in listed] == ["xvfb"]
+            unknown = await client.call_tool(
+                "display_start", {"command": ["sleep", "60"], "backend": ""}
+            )
+            assert unknown.is_error and "unknown backend" in unknown.content[0].text
 
     anyio.run(run)

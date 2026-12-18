@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import sys
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -12,6 +14,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.utilities.types import Image
 
 from eyesol8.adapter import AdapterError
+from eyesol8.backends import BACKENDS
 from eyesol8.session import Session, SessionRegistry
 
 # One frame at 30 fps: lets the program draw the result of the latest input.
@@ -35,7 +38,8 @@ mcp = MCPServer(
     instructions=(
         "Run a program in a private headless display, then screenshot it and "
         "drive it with keyboard and mouse input. Start with display_start, and "
-        "always display_stop sessions you no longer need."
+        "always display_stop sessions you no longer need. The default backend is "
+        "gamescope unless the server's EYESOL8_DEFAULT_BACKEND variable names another."
     ),
     lifespan=_lifespan,
 )
@@ -61,6 +65,23 @@ def _wait(session: Session, log_regex: str | None, seconds: float | None, timeou
         raise ToolError(str(e)) from None
 
 
+def _default_backend() -> str:
+    """The backend ``display_start`` uses when called without one.
+
+    Reads ``EYESOL8_DEFAULT_BACKEND``; unset or empty values default to
+    ``gamescope``, and an unknown name raises ValueError listing the valid ones.
+    """
+    name = os.environ.get("EYESOL8_DEFAULT_BACKEND", "").strip()
+    if not name:
+        return "gamescope"
+    if name not in BACKENDS:
+        raise ValueError(
+            f"unknown default backend {name!r}; set EYESOL8_DEFAULT_BACKEND to one of "
+            f"{', '.join(BACKENDS)}"
+        )
+    return name
+
+
 @mcp.tool()
 def display_start(
     command: list[str],
@@ -71,13 +92,14 @@ def display_start(
     ready_regex: str | None = None,
     ready_seconds: float | None = None,
     ready_frame: bool = False,
-    backend: str = "gamescope",
+    backend: str | None = None,
 ) -> dict[str, Any]:
     """Start a program in its own headless display.
 
-    ``backend`` is "gamescope" (default, needs a GPU), "xvfb" (software
-    rendering, no GPU; Godot needs --rendering-driver opengl3 there) or
-    "wlroots" (headless cage for Wayland-only apps such as GTK4).
+    ``backend`` is "gamescope" (needs a GPU), "xvfb" (software rendering, no
+    GPU; Godot needs --rendering-driver opengl3 there) or "wlroots" (headless
+    cage for Wayland-only apps such as GTK4). Leave it out to use the server's
+    ``EYESOL8_DEFAULT_BACKEND``, or gamescope when that is not set.
 
     Optionally waits before returning: ``ready_frame`` until the program has
     drawn its first frame, then ``ready_seconds``, then until a log line
@@ -85,6 +107,8 @@ def display_start(
     splash screen; games often need a second or two more before input works.
     """
     try:
+        if backend is None:
+            backend = _default_backend()
         session = registry.start(
             command, cwd=cwd, env=env, width=width, height=height, backend=backend
         )
@@ -230,6 +254,10 @@ def display_stop(session_id: str, grace_seconds: float = 3) -> dict[str, Any]:
 
 
 def main() -> None:
+    try:
+        _default_backend()  # a bad setting should stop the server, not each call
+    except ValueError as e:
+        sys.exit(f"eyesol8: {e}")
     try:
         mcp.run("stdio")
     finally:
