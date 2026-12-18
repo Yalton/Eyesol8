@@ -116,6 +116,64 @@ codex mcp add eyesol8 -- /path/to/Eyesol8/scripts/eyesol8-container /path/to/pro
 
 The image also builds for amd64 (`--platform linux/amd64`).
 
+## Use a Linux machine from a Mac over SSH
+
+Eyesol8 runs only on Linux, but MCP over stdio works through plain `ssh`: the
+client on the Mac starts `ssh`, which starts the server on the Linux machine.
+Replace `linuxbox` below with your host or `~/.ssh/config` alias.
+
+**Set up the Linux machine once.** Install the programs under
+[Requirements](#requirements), then from the Mac:
+
+```bash
+ssh linuxbox 'git clone https://github.com/Yalton/Eyesol8 ~/Eyesol8'
+ssh linuxbox 'cd ~/Eyesol8 && PATH=$HOME/.local/bin:$PATH uv sync'
+ssh linuxbox '~/Eyesol8/scripts/check-linux.sh'
+```
+
+The check looks for the required programs, starts gamescope on the GPU, then
+runs the gamescope tests and counts a skipped gamescope test as a failure. It installs
+nothing, needs no root and changes no settings. It ends with `RESULT: ready` or
+`RESULT: not ready` and the reason. Run it over SSH as shown, because GPU access
+can differ from a desktop login. If only the GPU part fails, the `xvfb` backend
+may still work: put `EYESOL8_DEFAULT_BACKEND=xvfb` before `uv run` below.
+
+**Register it on the Mac.** Keep the single quotes, so that `$HOME` and `~` mean
+the Linux machine's:
+
+```bash
+# Claude Code
+claude mcp add --scope user eyesol8 -- ssh -T -o BatchMode=yes -o ServerAliveInterval=15 linuxbox 'PATH=$HOME/.local/bin:$PATH uv run --directory ~/Eyesol8 eyesol8'
+
+# Codex
+codex mcp add eyesol8 -- ssh -T -o BatchMode=yes -o ServerAliveInterval=15 linuxbox 'PATH=$HOME/.local/bin:$PATH uv run --directory ~/Eyesol8 eyesol8'
+```
+
+- **Login:** `BatchMode` means ssh never prompts, so log in with a key and
+  connect once by hand first to accept the host key.
+- **Clean output:** stdout must carry only MCP messages. `ssh linuxbox true | wc -c`
+  should print `0`; if not, stop your shell startup files from printing in
+  non-interactive shells.
+- **Finding programs:** a command run through ssh often lacks `~/.local/bin`,
+  where `uv` is usually installed, so the registration adds it. Programs you
+  start, such as `godot`, are looked up on that same `PATH`; add other folders
+  there or use absolute paths.
+- **Paths:** `command`, `cwd` and `save_to` are paths on the Linux machine. The
+  project must be there too (clone or `rsync` it); files on the Mac are not
+  visible. Screenshots still come back to the client as images.
+- **Dropped connections:** sessions do not survive a reconnect. When the client
+  exits or `ssh` dies, the server stops its programs and exits; a tool call in
+  progress finishes first. If the network vanishes without closing the
+  connection (a sleeping laptop, lost Wi-Fi), a default SSH server may not
+  notice for hours. Idle sessions still stop after 30 minutes. To clean up in
+  about a minute, an administrator can add this to the Linux machine's
+  `sshd_config` and reload sshd:
+
+  ```
+  ClientAliveInterval 15
+  ClientAliveCountMax 3
+  ```
+
 ## Godot adapter (optional)
 
 `adapters/godot/addons/eyesol8_adapter/` is a Godot 4 add-on that gives agents
