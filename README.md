@@ -42,7 +42,8 @@ Design doc: https://claude.ai/code/artifact/6a92e49f-d9e5-46ce-a4a5-87675ff655a6
 
 ## Requirements
 
-- Linux, `gamescope` (with `gamescopectl`) for the default backend
+- Linux (on a Mac, see [Run on a Mac](#run-on-a-mac-in-a-container))
+- `gamescope` (with `gamescopectl`) for the default backend
 - `Xvfb` for the `xvfb` backend (Fedora: `xorg-x11-server-Xvfb`, Debian/Ubuntu:
   `xvfb`); its tests are skipped when it is missing
 - `cage`, `grim` and `wtype` for the `wlroots` backend; its tests also need the
@@ -69,6 +70,49 @@ Tools:
 - `display_logs(session_id, tail, grep, since)` and
   `display_wait(session_id, log_regex, seconds, timeout)` read the program's output.
 - `display_list()` and `display_stop(session_id, grace_seconds)` manage sessions.
+
+## Run on a Mac (in a container)
+
+Eyesol8 needs Linux. On a Mac, `scripts/eyesol8-container` runs the server in a
+Linux container instead and passes the MCP traffic through. It needs Docker.
+
+Build the image once, and again after updating this repo:
+
+```bash
+docker build -t eyesol8 /path/to/Eyesol8
+```
+
+Then register the launcher with the folders that hold your projects, as absolute
+paths:
+
+```bash
+# Claude Code
+claude mcp add --scope user eyesol8 -- /path/to/Eyesol8/scripts/eyesol8-container /path/to/projects
+# Codex
+codex mcp add eyesol8 -- /path/to/Eyesol8/scripts/eyesol8-container /path/to/projects
+```
+
+- **Files.** Each folder is mounted read-write at the same absolute path, so
+  agents use their normal paths for `cwd`, programs and `save_to`. Files
+  written there belong to you. Nothing else on the Mac is visible; the launcher
+  refuses your home folder, anything above it, hidden folders in it, `~/Library`
+  and a folder holding the Docker socket. Everything written elsewhere, such as
+  `/tmp` or a game's `user://` saves, is gone when the server exits.
+- **Lifetime.** Each client gets its own container, removed with everything in
+  it when the client disconnects or is killed. This is immediate, or up to ten
+  seconds later if a tool call is still running.
+- **Backends.** The image sets `EYESOL8_DEFAULT_BACKEND=xvfb`; `wlroots` also
+  works. `gamescope` is not included, because containers on a Mac have no GPU.
+- **Programs.** Only programs with a Linux build for the Mac's processor
+  (arm64 on Apple silicon) run, not Mac apps. The image has GTK 4 for Python
+  (`python3`) and standard Godot 4.7.2 (`godot`), without C# support. For other
+  programs, add their packages to the `Dockerfile`.
+- **Speed.** Rendering is in software, so 3D games are slow. Godot's default
+  renderer works; `--rendering-driver opengl3` is an option for lighter work.
+- **Network.** Programs can reach the internet. `localhost` is the container;
+  with Docker Desktop, the Mac is `host.docker.internal`.
+
+The image also builds for amd64 (`--platform linux/amd64`).
 
 ## Godot adapter (optional)
 
@@ -136,6 +180,10 @@ game shows its scene about 2s after start, and input sent earlier is lost.
 uv sync
 uv run pytest
 ```
+
+`tests/test_container.py` checks the container end to end, on a Mac too. Those
+tests are skipped until the `eyesol8` image is built, and test the image as it
+was last built.
 
 Work is tracked in beads (`bd ready`).
 
