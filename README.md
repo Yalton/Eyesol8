@@ -101,20 +101,46 @@ codex mcp add eyesol8 -- /path/to/Eyesol8/scripts/eyesol8-container /path/to/pro
   and a folder holding the Docker socket. Everything written elsewhere, such as
   `/tmp` or a game's `user://` saves, is gone when the server exits.
 - **Lifetime.** Each client gets its own container, removed with everything in
-  it when the client disconnects or is killed. This is immediate, or up to ten
-  seconds later if a tool call is still running.
+  it when the client disconnects or is killed.
 - **Backends.** The image sets `EYESOL8_DEFAULT_BACKEND=xvfb`; `wlroots` also
   works. `gamescope` is not included, because containers on a Mac have no GPU.
 - **Programs.** Only programs with a Linux build for the Mac's processor
   (arm64 on Apple silicon) run, not Mac apps. The image has GTK 4 for Python
-  (`python3`) and standard Godot 4.7.2 (`godot`), without C# support. For other
-  programs, add their packages to the `Dockerfile`.
+  (`python3`), Godot 4.7 (`godot`) and the .NET 8 SDK (`dotnet`) for Godot's C#
+  projects. For other programs, add their packages to the `Dockerfile`.
 - **Speed.** Rendering is in software, so 3D games are slow. Godot's default
   renderer works; `--rendering-driver opengl3` is an option for lighter work.
 - **Network.** Programs can reach the internet. `localhost` is the container;
   with Docker Desktop, the Mac is `host.docker.internal`.
 
 The image also builds for amd64 (`--platform linux/amd64`).
+
+### C# Godot projects
+
+A C# project that was built and imported on the Mac runs as it is:
+`["godot", "--path", "/path/to/projects/game"]`.
+
+Do not run `dotnet build`, `godot --import` or the Godot editor on a mounted
+project folder inside the container. They replace the Mac's `obj` and `.godot`
+files with ones holding container paths, and Godot may rewrite the `.csproj` and
+add `.import` and `.uid` files. If it happens, build once more on the Mac without
+`--no-restore`.
+
+To build in the container, use `project-copy DIR COMMAND...`. It runs the command
+in a private copy and leaves `DIR` untouched:
+
+```json
+["project-copy", "/path/to/projects/game", "sh", "-c",
+ "dotnet build && godot --headless --import && exec godot"]
+```
+
+A second call picks up edits and reuses the earlier build. The copy skips `bin`,
+`obj` and hidden folders such as `.git`, and is gone when the server exits, as is
+anything the program writes into it.
+
+Building needs internet access for NuGet packages. Native add-ons need a Linux
+library for the container's processor; many ship only x86_64, so on Apple silicon
+Godot reports `GDExtension dynamic library not found` and runs without them.
 
 ## Use a Linux machine from a Mac over SSH
 

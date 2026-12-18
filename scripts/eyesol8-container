@@ -7,6 +7,7 @@
 # Each DIR is mounted read-write at the same absolute path inside the container,
 # so paths mean the same on both sides. Nothing else of this machine is visible.
 # Build the image first: docker build -t eyesol8 /path/to/Eyesol8
+# EYESOL8_IMAGE names another image to run instead, for trying out changes.
 set -euo pipefail
 
 # Apps started from the macOS Dock do not get the shell's PATH.
@@ -43,6 +44,7 @@ check_dir() {
     [[ ! -S $dir/docker.sock ]] || die "refusing to mount $dir: it holds the Docker socket"
 }
 
+image=${EYESOL8_IMAGE:-eyesol8}
 (($# > 0)) || die "usage: eyesol8-container DIR [DIR...]"
 mounts=()
 for dir in "$@"; do
@@ -51,9 +53,9 @@ for dir in "$@"; do
 done
 
 command -v docker >/dev/null || die "docker not found on PATH"
-docker image inspect eyesol8 >/dev/null 2>&1 ||
-    die "no 'eyesol8' image, or Docker is not running; start Docker, then run:" \
-        "docker build -t eyesol8 '$(cd "$(dirname "$0")/.." && pwd)'"
+docker image inspect "$image" >/dev/null 2>&1 ||
+    die "no '$image' image, or Docker is not running; start Docker, then run:" \
+        "docker build -t $image '$(cd "$(dirname "$0")/.." && pwd)'"
 
 # exec, so the client's signals reach docker. When the client goes away the
 # server's stdin closes, it exits, and --rm removes the container with every
@@ -64,4 +66,4 @@ exec docker run --rm --interactive --init --pull never \
     --cap-drop ALL --security-opt no-new-privileges \
     --shm-size 512m \
     "${mounts[@]}" \
-    eyesol8
+    "$image"
