@@ -132,11 +132,11 @@ ssh linuxbox '~/Eyesol8/scripts/check-linux.sh'
 ```
 
 The check looks for the required programs, starts gamescope on the GPU, then
-runs the gamescope tests and counts a skipped test as a failure. It installs
+runs the gamescope tests and counts a skipped gamescope test as a failure. It installs
 nothing, needs no root and changes no settings. It ends with `RESULT: ready` or
 `RESULT: not ready` and the reason. Run it over SSH as shown, because GPU access
 can differ from a desktop login. If only the GPU part fails, the `xvfb` backend
-may still work.
+may still work: put `EYESOL8_DEFAULT_BACKEND=xvfb` before `uv run` below.
 
 **Register it on the Mac.** Keep the single quotes, so that `$HOME` and `~` mean
 the Linux machine's:

@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.." || exit 1
 export PATH="$HOME/.local/bin:$PATH"
 # Keep the tests' own `uv run` from installing or updating anything.
 export UV_NO_SYNC=1 UV_OFFLINE=1 PYTHONDONTWRITEBYTECODE=1
-unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET
+unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET EYESOL8_DEFAULT_BACKEND
 
 failed=0
 ok() { printf 'ok    %s\n' "$*"; }
@@ -76,10 +76,12 @@ echo "      running the gamescope tests (a minute or two)..."
 timeout -k 10 600 .venv/bin/python -m pytest -q -rsfE --tb=short -p no:cacheprovider \
     "${tests[@]}" </dev/null >"$log" 2>&1
 status=$?
+# The same files hold a few Xvfb tests; those may skip, gamescope tests may not.
+skipped=$(grep '^SKIPPED' "$log" | grep -v 'Xvfb not on PATH$')
 summary=$(tail -n 1 "$log")
 if [ "$status" != 0 ]; then
     bad "gamescope tests (exit status $status): $summary"
-elif grep -q '^SKIPPED' "$log"; then
+elif [ -n "$skipped" ]; then
     bad "some gamescope tests were skipped: $summary"
 else
     ok "gamescope tests: $summary"
