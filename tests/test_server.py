@@ -1,13 +1,23 @@
 import base64
 import io
+import json
 import os
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import anyio
 import pytest
-from conftest import FIXTURE, needs_gamescope, needs_godot, needs_xvfb
+from conftest import (
+    FIXTURE,
+    needs_gamescope,
+    needs_godot,
+    needs_xvfb,
+    session_processes,
+    software_backends,
+)
 from mcp import Client
 from mcp.client.stdio import StdioServerParameters
 from PIL import Image
@@ -179,3 +189,132 @@ def test_display_start_uses_the_configured_default_backend(no_leaks):
             assert unknown.is_error and "unknown backend" in unknown.content[0].text
 
     anyio.run(run)
+
+
+class RawServer:
+    """The server as a plain child process, for tests that kill it or hang up on it."""
+
+    def __init__(self, *prefix: str) -> None:
+        self.proc = subprocess.Popen(
+            [*prefix, sys.executable, "-c", "from eyesol8.server import main; main()"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        self.last_id = 0
+        params = {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "test", "version": "0"},
+        }
+        self.receive(self.send("initialize", params))
+        self._write({"method": "notifications/initialized"})
+
+    def _write(self, message: dict) -> None:
+        self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+        self.proc.stdin.flush()
+
+    def send(self, method: str, params: dict) -> int:
+        self.last_id += 1
+        self._write({"id": self.last_id, "method": method, "params": params})
+        return self.last_id
+
+    def receive(self, request_id: int) -> dict:
+        for line in self.proc.stdout:
+            message = json.loads(line)
+            if message.get("id") == request_id:
+                return message["result"]
+        raise EOFError("the server closed its output")
+
+    def begin(self, tool: str, **args) -> int:
+        """Call a tool without waiting for its result."""
+        return self.send("tools/call", {"name": tool, "arguments": args})
+
+    def call(self, tool: str, **args) -> dict:
+        result = self.receive(self.begin(tool, **args))
+        assert not result.get("isError"), result
+        return result["structuredContent"]
+
+
+@pytest.fixture
+def raw_server(no_leaks):
+    servers = []
+
+    def start(*prefix: str) -> RawServer:
+        servers.append(RawServer(*prefix))
+        return servers[-1]
+
+    yield start
+    for server in servers:
+        server.proc.kill()
+        server.proc.wait()
+        server.proc.stdout.close()
+        server.proc.stdin.close()
+
+
+STUBBORN = ["sh", "-c", "trap '' TERM; echo ready; while :; do sleep 1; done"]
+
+
+@software_backends
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGHUP])
+def test_signal_stops_every_session(raw_server, backend, signum):
+    server = raw_server()
+    server.call("display_start", command=["sleep", "60"], backend=backend)
+    for _ in range(2):
+        server.call("display_start", command=STUBBORN, backend=backend, ready_regex="ready")
+    server.proc.send_signal(signum)
+    # The MCP SDK's client sends SIGKILL two seconds after SIGTERM.
+    assert server.proc.wait(timeout=2) == 128 + signum
+    assert session_processes() == {}
+
+
+@needs_xvfb
+def test_signal_stops_a_session_that_is_still_starting(raw_server):
+    server = raw_server()
+    server.begin("display_start", command=["sleep", "60"], backend="xvfb")
+    while not session_processes():
+        time.sleep(0.001)
+    server.proc.send_signal(signal.SIGTERM)
+    server.proc.wait(timeout=5)
+    assert session_processes() == {}
+
+
+@needs_xvfb
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("display_input", {"actions": [{"wait": 30_000}]}),
+        ("display_query", {"cmd": "tree", "timeout": 30}),
+    ],
+)
+def test_signal_does_not_wait_for_a_running_call(raw_server, tool, args):
+    server = raw_server()
+    started = server.call("display_start", command=["sleep", "60"], backend="xvfb")
+    server.begin(tool, session_id=started["session_id"], **args)
+    time.sleep(0.5)
+    server.proc.send_signal(signal.SIGTERM)
+    server.proc.wait(timeout=2)
+    assert session_processes() == {}
+
+
+@needs_xvfb
+def test_signal_during_a_normal_exit_shortens_the_grace_period(raw_server):
+    server = raw_server()
+    server.call("display_start", command=STUBBORN, backend="xvfb", ready_regex="ready")
+    server.proc.stdin.close()
+    time.sleep(0.5)  # now in the program's 3 second grace period
+    server.proc.send_signal(signal.SIGTERM)
+    server.proc.wait(timeout=2)
+    assert session_processes() == {}
+
+
+@needs_xvfb
+def test_ignored_hangup_stays_ignored(raw_server):
+    # nohup starts a program this way so that it outlives its terminal.
+    server = raw_server("sh", "-c", "trap '' HUP; exec \"$@\"", "sh")
+    server.call("display_start", command=["sleep", "60"], backend="xvfb")
+    server.proc.send_signal(signal.SIGHUP)
+    time.sleep(0.5)
+    assert [s["running"] for s in server.call("display_list")["result"]] == [True]
+    server.proc.stdin.close()
+    server.proc.wait(timeout=10)
