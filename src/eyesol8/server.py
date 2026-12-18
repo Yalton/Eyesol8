@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
+import signal
 import sys
+import threading
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -19,6 +21,10 @@ from eyesol8.session import Session, SessionRegistry
 
 # One frame at 30 fps: lets the program draw the result of the latest input.
 FRAME_SECONDS = 1 / 30
+
+# Clients follow SIGTERM with SIGKILL, the MCP SDK's after 2 seconds, so programs
+# get less time to quit than display_stop gives them.
+SIGNAL_GRACE_SECONDS = 1.0
 
 registry = SessionRegistry()
 _last_input: dict[str, float] = {}
@@ -257,11 +263,32 @@ def display_stop(session_id: str, grace_seconds: float = 3) -> dict[str, Any]:
     return {"exit_code": result.exit_code, "last_lines": result.last_lines}
 
 
+def _exit_on_signal(signum: int, _frame: object) -> None:
+    # In a thread: the code this interrupted may hold a lock that shutdown needs.
+    threading.Thread(target=_shut_down_and_exit, args=(signum,)).start()
+
+
+def _shut_down_and_exit(signum: int) -> None:
+    try:
+        registry.shutdown(grace_seconds=SIGNAL_GRACE_SECONDS)
+    finally:
+        # Not sys.exit: that waits for running tool calls and for stdin to close.
+        os._exit(128 + signum)
+
+
+def _handle_signals() -> None:
+    """Stop every session on SIGTERM and SIGHUP; programs outlive the server otherwise."""
+    for signum in (signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(signum) != signal.SIG_IGN:  # nohup ignores SIGHUP
+            signal.signal(signum, _exit_on_signal)
+
+
 def main() -> None:
     try:
         _default_backend()  # a bad setting should stop the server, not each call
     except ValueError as e:
         sys.exit(f"eyesol8: {e}")
+    _handle_signals()
     try:
         mcp.run("stdio")
     finally:

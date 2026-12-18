@@ -164,7 +164,7 @@ Unknown commands, unknown actions and missing nodes return `ok: false`.
 ## Sessions
 
 Sessions idle for 30 minutes are stopped, and all sessions stop when the server
-exits. Pass `ready_frame: true` to `display_start` to wait until the program
+exits, including on SIGTERM and SIGHUP (not SIGKILL, which it cannot catch). Pass `ready_frame: true` to `display_start` to wait until the program
 has drawn its first frame. It fails after 30 seconds without a window. On
 `gamescope`, screenshots wait for that frame anyway; on `wlroots`,
 `ready_frame` does not wait yet. A Godot game shows its scene about 2s after

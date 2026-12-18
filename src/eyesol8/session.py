@@ -9,6 +9,7 @@ sent to a FIFO that this module reads into a ring buffer and a log file.
 from __future__ import annotations
 
 import collections
+import math
 import os
 import re
 import shutil
@@ -137,6 +138,8 @@ class Session:
         self._stopped = False
         self._input_device = None
         self._input_lock = threading.Lock()
+        self._stop_lock = threading.Lock()
+        self._kill_at = math.inf
         self._init_log_buffer(log_lines)
 
         child_env = dict(os.environ)
@@ -400,34 +403,46 @@ class Session:
 
     def stop(self, grace_seconds: float = 3.0) -> StopResult:
         """Stop the program and its display server; return the exit code and last log lines."""
-        if not self._stopped:
-            self._stopped = True
-            with self._input_lock:
-                if self._input_device is not None:
-                    self._input_device.close()
-                    self._input_device = None
-            self.adapter.close()
-            self._terminate(grace_seconds)
-            self._reader.join(timeout=2)
-            self._exit_code = self._recorded_exit_code()
-            shutil.rmtree(self.session_dir, ignore_errors=True)
+        # A second caller waits for the first, and may shorten its grace period.
+        self._kill_at = min(self._kill_at, time.monotonic() + grace_seconds)
+        with self._stop_lock:
+            if not self._stopped:
+                self._stopped = True
+                self._close_input()
+                self.adapter.close()
+                self._terminate()
+                self._reader.join(timeout=2)
+                self._exit_code = self._recorded_exit_code()
+                shutil.rmtree(self.session_dir, ignore_errors=True)
         lines, _ = self.logs(tail=50)
         return StopResult(exit_code=self._exit_code, last_lines=lines)
 
-    def _terminate(self, grace_seconds: float) -> None:
+    def _close_input(self) -> None:
+        # An input call still running holds the lock, for as long as its "wait"
+        # actions say. Skip the close then: the display is about to go anyway.
+        if self._input_lock.acquire(blocking=False):
+            try:
+                if self._input_device is not None:
+                    self._input_device.close()
+                    self._input_device = None
+            finally:
+                self._input_lock.release()
+
+    def _terminate(self) -> None:
         pid = self._child_pid
         if pid is not None and _alive(pid):
             try:
                 os.kill(pid, signal.SIGTERM)
             except ProcessLookupError:
                 pass
-            deadline = time.monotonic() + grace_seconds
-            while _alive(pid) and time.monotonic() < deadline:
+            while _alive(pid) and time.monotonic() < self._kill_at:
                 time.sleep(0.05)
-        # Let the shim record the exit code before tearing everything down.
+        # Let the shim record the exit code before tearing everything down. A
+        # program that outlived the grace period has none to record.
         deadline = time.monotonic() + 0.5
         while (
             pid is not None
+            and not _alive(pid)
             and not (self.session_dir / "exit").exists()
             and self.backend.main.poll() is None
             and time.monotonic() < deadline
@@ -471,14 +486,25 @@ class SessionRegistry:
     def __init__(self, idle_timeout: float = DEFAULT_IDLE_TIMEOUT) -> None:
         self.idle_timeout = idle_timeout
         self._sessions: dict[str, Session] = {}
-        self._lock = threading.Lock()
+        self._lock = threading.Condition()
+        self._starting = 0
         self._reaper: threading.Thread | None = None
         self._closing = threading.Event()
 
     def start(self, command: list[str], **kwargs) -> Session:
-        session = Session.start(command, **kwargs)
         with self._lock:
-            self._sessions[session.id] = session
+            if self._closing.is_set():
+                raise SessionStartError("the server is shutting down")
+            self._starting += 1
+        session = None
+        try:
+            session = Session.start(command, **kwargs)
+        finally:
+            with self._lock:
+                if session is not None:
+                    self._sessions[session.id] = session
+                self._starting -= 1
+                self._lock.notify_all()
         return session
 
     def get(self, session_id: str) -> Session:
@@ -496,11 +522,13 @@ class SessionRegistry:
         self.get(session_id).touch()
 
     def stop(self, session_id: str, grace_seconds: float = 3.0) -> StopResult:
-        with self._lock:
-            session = self._sessions.pop(session_id, None)
-        if session is None:
-            raise KeyError(f"no session {session_id!r}")
-        return session.stop(grace_seconds)
+        session = self.get(session_id)
+        try:
+            return session.stop(grace_seconds)
+        finally:
+            # Only now, so that shutdown also waits for a stop in progress.
+            with self._lock:
+                self._sessions.pop(session_id, None)
 
     def reap_idle(self) -> list[str]:
         now = time.monotonic()
@@ -523,10 +551,23 @@ class SessionRegistry:
         self._reaper = threading.Thread(target=loop, daemon=True)
         self._reaper.start()
 
-    def shutdown(self) -> None:
-        self._closing.set()
-        for session in self.list():
-            try:
-                self.stop(session.id)
-            except KeyError:
-                pass
+    def shutdown(self, grace_seconds: float = 3.0) -> None:
+        """Refuse new sessions, then stop all of them, including any still starting."""
+        with self._lock:
+            self._closing.set()
+            self._lock.wait_for(lambda: self._starting == 0)
+        # All at once, so that several slow programs take no longer than one.
+        threads = [
+            threading.Thread(target=self._stop_if_present, args=(session.id, grace_seconds))
+            for session in self.list()
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+    def _stop_if_present(self, session_id: str, grace_seconds: float) -> None:
+        try:
+            self.stop(session_id, grace_seconds)
+        except KeyError:
+            pass
