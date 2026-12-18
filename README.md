@@ -25,7 +25,8 @@ Design doc: https://claude.ai/code/artifact/6a92e49f-d9e5-46ce-a4a5-87675ff655a6
   machines without a GPU, such as CI. Programs render in software (Mesa
   llvmpipe), so a Godot game needs `--rendering-driver opengl3`. Screenshots
   read the X root window directly, which works because nothing composites.
-  A screenshot taken before the program draws is black, not delayed.
+  A screenshot taken before the program draws is black, not delayed;
+  `ready_frame: true` waits for the program to draw.
 - The `wlroots` backend (`backend="wlroots"`) runs the program in a headless
   [cage](https://github.com/cage-kiosk/cage) compositor, for Wayland-native
   apps (GTK4, Qt 6) that will not run under Xwayland. It sets `GDK_BACKEND`,
@@ -42,7 +43,8 @@ Design doc: https://claude.ai/code/artifact/6a92e49f-d9e5-46ce-a4a5-87675ff655a6
 
 ## Requirements
 
-- Linux (on a Mac, see [Run on a Mac](#run-on-a-mac-in-a-container))
+- Linux; on any other system `display_start` returns an error. On a Mac, see
+  [Run on a Mac](#run-on-a-mac-in-a-container)
 - `gamescope` (with `gamescopectl`) for the default backend
 - `Xvfb` for the `xvfb` backend (Fedora: `xorg-x11-server-Xvfb`, Debian/Ubuntu:
   `xvfb`); its tests are skipped when it is missing
@@ -163,8 +165,14 @@ Unknown commands, unknown actions and missing nodes return `ok: false`.
 
 Sessions idle for 30 minutes are stopped, and all sessions stop when the server
 exits. Pass `ready_frame: true` to `display_start` to wait until the program
-has drawn its first frame; screenshots wait for that frame anyway. A Godot
-game shows its scene about 2s after start, and input sent earlier is lost.
+has drawn its first frame. It fails after 30 seconds without a window. On
+`gamescope`, screenshots wait for that frame anyway; on `wlroots`,
+`ready_frame` does not wait yet. A Godot game shows its scene about 2s after
+start, and input sent earlier is lost.
+
+`display_start` fails, with the last log lines, if the program cannot be
+executed (exit code 126 or 127 right after launch). A program that starts and
+then exits, even at once, is not a start error.
 
 ## Layout
 

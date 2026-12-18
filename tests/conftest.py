@@ -43,6 +43,16 @@ def godot_command() -> list[str]:
 
 
 needs_xvfb = pytest.mark.skipif(shutil.which("Xvfb") is None, reason="Xvfb not on PATH")
+needs_cage = pytest.mark.skipif(
+    not all(shutil.which(t) for t in ("cage", "grim", "wtype")),
+    reason="cage, grim or wtype not on PATH",
+)
+
+# The backends that need no GPU, for tests of code every backend shares.
+software_backends = pytest.mark.parametrize(
+    "backend",
+    [pytest.param("xvfb", marks=needs_xvfb), pytest.param("wlroots", marks=needs_cage)],
+)
 
 
 def session_processes() -> dict[int, str]:

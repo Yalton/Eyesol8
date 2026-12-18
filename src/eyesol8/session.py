@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import signal
+import sys
 import tempfile
 import threading
 import time
@@ -27,6 +28,13 @@ from eyesol8.backends import Backend, MissingDependencyError, get_backend
 DEFAULT_LOG_LINES = 10_000
 DEFAULT_IDLE_TIMEOUT = 30 * 60
 ENV_FILE_TIMEOUT = 10.0
+# A missing library stops a program just after it was launched, so a program
+# counts as started once it has lived this long.
+START_SETTLE_SECONDS = 0.2
+# A script with no #! line keeps looking like the shim, so stop waiting then.
+START_CHECK_TIMEOUT = 1.0
+# The shell's exit codes for "cannot be executed" and "not found".
+CANNOT_START_CODES = (126, 127)
 
 # Runs inside the display server. "$1" is the session dir, the rest is the program.
 _SHIM = r"""
@@ -37,8 +45,11 @@ printf 'DISPLAY=%s\nGAMESCOPE_WAYLAND_DISPLAY=%s\nWAYLAND_DISPLAY=%s\nPID=%s\n' 
     "$DISPLAY" "$GAMESCOPE_WAYLAND_DISPLAY" "$WAYLAND_DISPLAY" "$child" > "$dir/env.tmp"
 mv "$dir/env.tmp" "$dir/env"
 wait "$child"
-echo $? > "$dir/exit"
+echo $? > "$dir/exit.tmp"
+mv "$dir/exit.tmp" "$dir/exit"
 """
+
+_SHIM_NAME = "eyesol8-shim"
 
 # Values that point audio clients at nothing, so the program stays silent.
 _MUTED_AUDIO_ENV = {
@@ -106,6 +117,10 @@ class Session:
         if not command:
             raise ValueError("command must not be empty")
         display_backend = get_backend(backend)
+        if sys.platform != "linux":
+            raise SessionStartError(
+                f"Eyesol8 runs programs only on Linux, and this system is {sys.platform}"
+            )
 
         self = cls.__new__(cls)
         self.id = uuid.uuid4().hex[:12]
@@ -142,7 +157,7 @@ class Session:
         self._reader = threading.Thread(target=self._read_output, args=(fifo,), daemon=True)
         self._reader.start()
 
-        shim_argv = ["sh", "-c", _SHIM, "eyesol8-shim", str(self.session_dir), *command]
+        shim_argv = ["sh", "-c", _SHIM, _SHIM_NAME, str(self.session_dir), *command]
         try:
             display_backend.launch(
                 shim_argv,
@@ -173,18 +188,63 @@ class Session:
         if missing:
             self.stop(grace_seconds=0)
             raise SessionStartError(f"{backend} did not provide {', '.join(missing)}: {values}")
+        self._check_program_started()
         try:
             display_backend.after_start(values, width, height)
         except Exception:
-            self.stop(grace_seconds=0)
-            raise
+            # A program that has already finished took its display with it.
+            if self._recorded_exit_code() is None:
+                self.stop(grace_seconds=0)
+                raise
         return self
+
+    def _check_program_started(self) -> None:
+        """Raise if the program could not be executed.
+
+        Only exit codes 126 and 127 right after the launch count. A program
+        that ran and ended quickly, whatever its exit code, did start.
+        """
+        deadline = time.monotonic() + START_CHECK_TIMEOUT
+        settled = None
+        while True:
+            # Read before the exit code, which is written before the display ends.
+            over = not self.backend.alive()
+            code = self._recorded_exit_code()
+            if code is not None or over:
+                break
+            now = time.monotonic()
+            if settled is None and self._program_launched():
+                settled = now + START_SETTLE_SECONDS
+            if now >= (deadline if settled is None else settled):
+                break
+            time.sleep(0.01)
+        if code in CANNOT_START_CODES:
+            lines = self.stop(grace_seconds=0).last_lines[-20:]
+            raise SessionStartError(
+                "\n".join([f"could not start {self.command[0]!r} (exit code {code}):", *lines])
+            )
+
+    def _program_launched(self) -> bool:
+        """True once the program has replaced the shim's forked copy of itself."""
+        try:
+            argv = Path(f"/proc/{self._child_pid}/cmdline").read_bytes().split(b"\0")
+        except OSError:
+            return False
+        return argv[3:4] != [_SHIM_NAME.encode()]
+
+    def _recorded_exit_code(self) -> int | None:
+        try:
+            return int((self.session_dir / "exit").read_text())
+        except FileNotFoundError:
+            return None
 
     def _read_env_file(self, timeout: float) -> dict[str, str]:
         path = self.session_dir / "env"
         deadline = time.monotonic() + timeout
         while not path.exists():
             if not self.backend.alive():
+                if path.exists():  # a short program ended between the two checks
+                    break
                 raise SessionStartError(
                     f"{self.backend.name} exited before the program started:\n"
                     f"{self.backend.log_tail()}"
@@ -333,8 +393,8 @@ class Session:
         This means a window is up, not that the program is ready for input:
         a game may still be showing a splash screen.
         """
-        # Gamescope queues the request until it composites a frame; Xvfb
-        # answers at once, so there it can return a blank frame.
+        # Gamescope queues the request until it composites a frame, and the
+        # xvfb backend polls. wlroots answers at once, maybe with a blank frame.
         self.touch()
         return self.backend.wait_for_frame(self._display_values, timeout)
 
@@ -349,9 +409,7 @@ class Session:
             self.adapter.close()
             self._terminate(grace_seconds)
             self._reader.join(timeout=2)
-            exit_file = self.session_dir / "exit"
-            if exit_file.exists():
-                self._exit_code = int(exit_file.read_text().strip() or -1)
+            self._exit_code = self._recorded_exit_code()
             shutil.rmtree(self.session_dir, ignore_errors=True)
         lines, _ = self.logs(tail=50)
         return StopResult(exit_code=self._exit_code, last_lines=lines)

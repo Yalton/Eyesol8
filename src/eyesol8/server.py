@@ -105,6 +105,10 @@ def display_start(
     drawn its first frame, then ``ready_seconds``, then until a log line
     matches ``ready_regex`` (30s timeout each). A first frame may still be a
     splash screen; games often need a second or two more before input works.
+    ``ready_frame`` does not wait on the wlroots backend.
+
+    A program that cannot be executed is an error with its last log lines. One
+    that starts and then exits is not; display_logs and display_stop report it.
     """
     try:
         if backend is None:
