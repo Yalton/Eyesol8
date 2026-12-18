@@ -13,6 +13,27 @@ needs_gamescope = pytest.mark.skipif(
 needs_godot = pytest.mark.skipif(shutil.which("godot") is None, reason="godot not on PATH")
 
 
+def pytest_addoption(parser):
+    parser.addoption(
+        "--only-skip",
+        action="append",
+        metavar="REASON",
+        help="fail a test that skips for a reason not given here; repeatable (used in CI)",
+    )
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item):
+    report = yield
+    allowed = item.config.getoption("--only-skip")
+    if allowed and report.skipped and not hasattr(report, "wasxfail"):
+        reason = report.longrepr[2].removeprefix("Skipped: ")
+        if reason not in allowed:
+            report.outcome = "failed"
+            report.longrepr = f"skipped, but --only-skip allows only {allowed}: {reason}"
+    return report
+
+
 # Measured 1.7-2.4s on an RTX 2070, warm or cold caches; doubled for slack.
 SCENE_READY_SECONDS = 5.0
 
