@@ -1,0 +1,67 @@
+#!/bin/bash
+# Run the Eyesol8 MCP server (stdio) in a container, for machines that cannot
+# run it directly (macOS).
+#
+# Usage: eyesol8-container DIR [DIR...]
+#
+# Each DIR is mounted read-write at the same absolute path inside the container,
+# so paths mean the same on both sides. Nothing else of this machine is visible.
+# Build the image first: docker build -t eyesol8 /path/to/Eyesol8
+set -euo pipefail
+
+# Apps started from the macOS Dock do not get the shell's PATH.
+PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.docker/bin"
+
+die() {
+    echo "eyesol8-container: $*" >&2
+    exit 1
+}
+
+# Refuse folders that would expose credentials. Compares with -ef (same file),
+# so symlinks and the case-insensitive macOS file system cannot get around it.
+check_dir() {
+    local dir=$1 real above parent
+    [[ $dir == /* ]] || die "not an absolute path: $dir"
+    [[ -d $dir ]] || die "not a folder: $dir"
+    [[ $dir != *[,\"]* ]] || die "folder names with a comma or quote are not supported: $dir"
+    above=$(cd "$HOME" && pwd -P)
+    while :; do
+        [[ ! $dir -ef $above ]] || die "refusing to mount $dir: it contains your home folder"
+        [[ $above != / ]] || break
+        above=$(dirname "$above")
+    done
+    real=$(cd "$dir" && pwd -P)
+    while [[ $real != / ]]; do
+        parent=$(dirname "$real")
+        if [[ $parent -ef $HOME ]]; then
+            case $(basename "$real") in
+                .* | [Ll]ibrary) die "refusing to mount $dir: it may hold credentials" ;;
+            esac
+        fi
+        real=$parent
+    done
+    [[ ! -S $dir/docker.sock ]] || die "refusing to mount $dir: it holds the Docker socket"
+}
+
+(($# > 0)) || die "usage: eyesol8-container DIR [DIR...]"
+mounts=()
+for dir in "$@"; do
+    check_dir "$dir"
+    mounts+=(--mount "type=bind,source=$dir,target=$dir")
+done
+
+command -v docker >/dev/null || die "docker not found on PATH"
+docker image inspect eyesol8 >/dev/null 2>&1 ||
+    die "no 'eyesol8' image, or Docker is not running; start Docker, then run:" \
+        "docker build -t eyesol8 '$(cd "$(dirname "$0")/.." && pwd)'"
+
+# exec, so the client's signals reach docker. When the client goes away the
+# server's stdin closes, it exits, and --rm removes the container with every
+# process in it. --pull never: the image is only ever built locally.
+exec docker run --rm --interactive --init --pull never \
+    --label eyesol8 \
+    --user "$(id -u):$(id -g)" \
+    --cap-drop ALL --security-opt no-new-privileges \
+    --shm-size 512m \
+    "${mounts[@]}" \
+    eyesol8
