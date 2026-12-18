@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import functools
 import os
 import signal
 import sys
 import threading
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
+import anyio.to_thread
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.utilities.types import Image
@@ -51,6 +53,26 @@ mcp = MCPServer(
 )
 
 
+def _tool(**options: Any) -> Callable[[Callable], Callable]:
+    """Register a blocking function as a tool that does not outlast its client.
+
+    MCPServer would wait for the function to return even after the client has
+    gone, and only then stop the sessions. A thread cannot be interrupted, so
+    this leaves it behind; main() ends the process without waiting for it.
+    """
+
+    def register(fn: Callable) -> Callable:
+        @functools.wraps(fn)
+        async def run(**kwargs: Any) -> Any:
+            call = functools.partial(fn, **kwargs)
+            return await anyio.to_thread.run_sync(call, abandon_on_cancel=True)
+
+        mcp.tool(**options)(run)
+        return fn
+
+    return register
+
+
 def _session(session_id: str) -> Session:
     try:
         session = registry.get(session_id)
@@ -88,7 +110,7 @@ def _default_backend() -> str:
     return name
 
 
-@mcp.tool()
+@_tool()
 def display_start(
     command: list[str],
     cwd: str | None = None,
@@ -138,7 +160,7 @@ def display_start(
     return {"session_id": session.id, "display": session.display, "pid": session.pid}
 
 
-@mcp.tool(structured_output=False)
+@_tool(structured_output=False)
 def display_screenshot(
     session_id: str,
     region: list[int] | None = None,
@@ -171,7 +193,7 @@ def display_screenshot(
     return content
 
 
-@mcp.tool()
+@_tool()
 def display_input(session_id: str, actions: list[dict[str, Any]]) -> int:
     """Send keyboard and mouse input; returns how many actions were applied.
 
@@ -189,7 +211,7 @@ def display_input(session_id: str, actions: list[dict[str, Any]]) -> int:
     return count
 
 
-@mcp.tool()
+@_tool()
 def display_logs(
     session_id: str, tail: int = 200, grep: str | None = None, since: int | None = None
 ) -> dict[str, Any]:
@@ -202,7 +224,7 @@ def display_logs(
     return {"lines": lines, "cursor": cursor}
 
 
-@mcp.tool()
+@_tool()
 def display_wait(
     session_id: str,
     log_regex: str | None = None,
@@ -216,7 +238,7 @@ def display_wait(
     return _wait(_session(session_id), log_regex, seconds, timeout)
 
 
-@mcp.tool()
+@_tool()
 def display_query(
     session_id: str, cmd: str, args: dict[str, Any] | None = None, timeout: float = 10
 ) -> dict[str, Any]:
@@ -234,7 +256,7 @@ def display_query(
         raise ToolError(str(e)) from None
 
 
-@mcp.tool()
+@_tool()
 def display_list() -> list[dict[str, Any]]:
     """List live sessions with their command, size and uptime."""
     now = time.monotonic()
@@ -252,7 +274,7 @@ def display_list() -> list[dict[str, Any]]:
     ]
 
 
-@mcp.tool()
+@_tool()
 def display_stop(session_id: str, grace_seconds: float = 3) -> dict[str, Any]:
     """Stop the program and its display; returns its exit code and last log lines."""
     try:
@@ -293,3 +315,5 @@ def main() -> None:
         mcp.run("stdio")
     finally:
         registry.shutdown()
+    # Not a plain return: Python would first wait for tool calls left behind.
+    os._exit(0)

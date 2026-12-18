@@ -309,6 +309,37 @@ def test_signal_during_a_normal_exit_shortens_the_grace_period(raw_server):
 
 
 @needs_xvfb
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("display_wait", {"seconds": 30}),
+        ("display_wait", {"log_regex": "never", "timeout": 30}),
+        ("display_input", {"actions": [{"wait": 30_000}]}),
+        ("display_query", {"cmd": "tree", "timeout": 30}),
+    ],
+)
+def test_disconnect_during_a_call_ends_the_server(raw_server, tool, args):
+    server = raw_server()
+    started = server.call("display_start", command=["sleep", "60"], backend="xvfb")
+    server.begin(tool, session_id=started["session_id"], **args)
+    time.sleep(0.5)
+    server.proc.stdin.close()
+    assert server.proc.wait(timeout=5) == 0
+    assert session_processes() == {}
+
+
+@needs_xvfb
+def test_disconnect_while_a_program_gets_ready_ends_the_server(raw_server):
+    server = raw_server()
+    server.begin("display_start", command=["sleep", "60"], backend="xvfb", ready_seconds=30)
+    while "sleep" not in session_processes().values():
+        time.sleep(0.01)
+    server.proc.stdin.close()
+    assert server.proc.wait(timeout=5) == 0
+    assert session_processes() == {}
+
+
+@needs_xvfb
 def test_ignored_hangup_stays_ignored(raw_server):
     # nohup starts a program this way so that it outlives its terminal.
     server = raw_server("sh", "-c", "trap '' HUP; exec \"$@\"", "sh")
