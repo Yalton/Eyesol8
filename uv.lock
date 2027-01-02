@@ -208,6 +208,7 @@ name = "eyesol8"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "anyio" },
     { name = "mcp" },
     { name = "pillow" },
     { name = "python-xlib" },
@@ -220,6 +221,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "anyio", specifier = ">=4.15.1" },
     { name = "mcp", specifier = ">=2.3.0" },
     { name = "pillow", specifier = ">=12.3.0" },
     { name = "python-xlib", specifier = ">=0.33" },
