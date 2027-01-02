@@ -285,12 +285,10 @@ def display_stop(session_id: str, grace_seconds: float = 3) -> dict[str, Any]:
     return {"exit_code": result.exit_code, "last_lines": result.last_lines}
 
 
-def _exit_on_signal(signum: int, _frame: object) -> None:
-    # In a thread: the code this interrupted may hold a lock that shutdown needs.
-    threading.Thread(target=_shut_down_and_exit, args=(signum,)).start()
-
-
-def _shut_down_and_exit(signum: int) -> None:
+def _exit_on_signal(wakeup: int, signums: set[int]) -> None:
+    """Wait for one of ``signums`` to arrive on ``wakeup``, then shut down and exit."""
+    while (signum := os.read(wakeup, 1)[0]) not in signums:
+        pass
     try:
         registry.shutdown(grace_seconds=SIGNAL_GRACE_SECONDS)
     finally:
@@ -299,10 +297,22 @@ def _shut_down_and_exit(signum: int) -> None:
 
 
 def _handle_signals() -> None:
-    """Stop every session on SIGTERM and SIGHUP; programs outlive the server otherwise."""
-    for signum in (signal.SIGTERM, signal.SIGHUP):
-        if signal.getsignal(signum) != signal.SIG_IGN:  # nohup ignores SIGHUP
-            signal.signal(signum, _exit_on_signal)
+    """Stop every session on SIGTERM and SIGHUP; programs outlive the server otherwise.
+
+    Python runs signal handlers only in the main thread, and a signal that lands
+    just before that thread starts waiting for input does not wake it: the
+    handler would run only at the client's next message. Python also writes each
+    signal to the wakeup descriptor at once, so a thread reads it from there.
+    """
+    # nohup ignores SIGHUP
+    signums = {s for s in (signal.SIGTERM, signal.SIGHUP) if signal.getsignal(s) != signal.SIG_IGN}
+    receiving, sending = os.pipe()
+    os.set_blocking(sending, False)  # set_wakeup_fd requires it
+    signal.set_wakeup_fd(sending, warn_on_full_buffer=False)
+    threading.Thread(target=_exit_on_signal, args=(receiving, signums), daemon=True).start()
+    for signum in signums:
+        # Only signals with a Python handler reach the wakeup descriptor.
+        signal.signal(signum, lambda _signum, _frame: None)
 
 
 def main() -> None:

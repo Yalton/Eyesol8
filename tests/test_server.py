@@ -268,6 +268,24 @@ def test_signal_stops_every_session(raw_server, backend, signum):
     assert session_processes() == {}
 
 
+def test_signal_that_does_not_wake_the_main_thread_still_ends_the_server():
+    # As when it lands just before the main thread starts waiting for input.
+    code = """if True:
+        import signal, threading, time
+        from eyesol8.server import _handle_signals
+
+        def deliver():
+            time.sleep(0.2)
+            signal.pthread_kill(threading.get_ident(), signal.SIGTERM)
+
+        _handle_signals()
+        threading.Thread(target=deliver).start()
+        time.sleep(30)
+    """
+    result = subprocess.run([sys.executable, "-c", code], timeout=10, check=False)
+    assert result.returncode == 128 + signal.SIGTERM
+
+
 @needs_xvfb
 def test_signal_stops_a_session_that_is_still_starting(raw_server):
     server = raw_server()
