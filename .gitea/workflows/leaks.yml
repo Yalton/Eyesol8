@@ -9,7 +9,7 @@ on:
 
 jobs:
   leaks:
-    runs-on: ubuntu-latest
+    runs-on: gate # the runner for light checks
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -34,6 +34,14 @@ jobs:
             case "$name" in ''|'#'*) continue ;; esac
             echo "::add-mask::$name"
           done
+          # Say how many names arrived, never which. A pull request from a fork
+          # gets no secrets, so the list can be empty there.
+          count=$(printf '%s\n' "$NO_LEAKS_NAMES" | tr -d '\r' | grep -cvE '^[[:space:]]*(#|$)' || true)
+          if [ "$count" -eq 0 ]; then
+            echo "::warning::INCOMPLETE: the list of personal names is empty, so names were NOT checked."
+          else
+            echo "Personal names to look for: $count"
+          fi
           # arc reads a registry; without one, write the smallest for this run.
           if [ ! -f .arch/registry.yaml ]; then
             mkdir -p .arch
