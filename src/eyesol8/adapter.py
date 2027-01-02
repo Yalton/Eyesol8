@@ -83,8 +83,13 @@ class AdapterClient:
         return base64.b64decode(result["png"])
 
     def close(self) -> None:
-        with self._lock:
-            self._close_locked()
+        # A request still running holds the lock and closes the connection
+        # itself when it fails; stopping the program must not wait for it.
+        if self._lock.acquire(blocking=False):
+            try:
+                self._close_locked()
+            finally:
+                self._lock.release()
 
     def _connect(self, deadline: float) -> None:
         if self.port is None:

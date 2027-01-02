@@ -8,11 +8,14 @@ import time
 from pathlib import Path
 
 from PIL import Image
-from Xlib import X, display
+from Xlib import X, display, error
 
 from eyesol8.backends.base import Backend, BackendError, require
+from eyesol8.capture import CaptureError
 
 DISPLAYFD_TIMEOUT = 10.0
+# A window this long on screen with nothing but black in it counts as drawn.
+BLACK_WINDOW_SECONDS = 5.0
 
 
 class XvfbBackend(Backend):
@@ -95,12 +98,69 @@ class XvfbBackend(Backend):
     def screenshot(self, values, timeout):
         conn = display.Display(values["DISPLAY"])
         try:
-            root = conn.screen().root
-            geometry = root.get_geometry()
-            raw = root.get_image(0, 0, geometry.width, geometry.height, X.ZPixmap, 0xFFFFFFFF).data
+            return _png(_grab(conn))
         finally:
             conn.close()
-        image = Image.frombytes("RGB", (geometry.width, geometry.height), raw, "raw", "BGRX")
-        buf = io.BytesIO()
-        image.save(buf, format="PNG")
-        return buf.getvalue()
+
+    def wait_for_frame(self, values, timeout):
+        """Wait for a frame that is not all black, or a window that stays black.
+
+        Xvfb answers a screenshot request at once, drawn or not, so this polls.
+        """
+        deadline = time.monotonic() + timeout
+        conn = None
+        black_since = None
+        try:
+            conn = display.Display(values["DISPLAY"])
+            while self.alive():
+                image = _grab(conn)
+                if image.getbbox() is not None:
+                    return _png(image)
+                now = time.monotonic()
+                if not _has_window(conn):
+                    black_since = None
+                    if now >= deadline:
+                        raise CaptureError(f"the program showed no window within {timeout}s")
+                else:
+                    black_since = black_since or now
+                    if now >= min(deadline, black_since + BLACK_WINDOW_SECONDS):
+                        return _png(image)
+                time.sleep(0.05)
+        except (error.DisplayError, error.ConnectionClosedError, OSError) as e:
+            if self.alive():
+                raise CaptureError(f"lost the connection to Xvfb: {e}") from None
+        finally:
+            if conn is not None:
+                conn.close()
+        raise CaptureError("the program exited before it drew a frame")
+
+
+def _grab(conn: display.Display) -> Image.Image:
+    root = conn.screen().root
+    geometry = root.get_geometry()
+    raw = root.get_image(0, 0, geometry.width, geometry.height, X.ZPixmap, 0xFFFFFFFF).data
+    return Image.frombytes("RGB", (geometry.width, geometry.height), raw, "raw", "BGRX")
+
+
+def _png(image: Image.Image) -> bytes:
+    buf = io.BytesIO()
+    image.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _has_window(conn: display.Display) -> bool:
+    """True if a top-level window is on screen, ignoring 1x1 helper windows."""
+    for window in conn.screen().root.query_tree().children:
+        try:
+            attributes = window.get_attributes()
+            geometry = window.get_geometry()
+        except error.XError:  # destroyed since the query
+            continue
+        if (
+            attributes.map_state == X.IsViewable
+            and attributes.win_class == X.InputOutput
+            and geometry.width > 1
+            and geometry.height > 1
+        ):
+            return True
+    return False
