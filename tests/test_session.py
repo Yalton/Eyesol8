@@ -1,4 +1,5 @@
 import os
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -10,14 +11,58 @@ from conftest import (
     godot_command,
     needs_gamescope,
     needs_godot,
+    software_backends,
     wait_for_scene,
 )
 
 from eyesol8.capture import CaptureError
-from eyesol8.session import MissingDependencyError, Session, SessionRegistry
+from eyesol8.session import MissingDependencyError, Session, SessionRegistry, SessionStartError
+
+
+def session_dirs() -> set[Path]:
+    return set(Path(tempfile.gettempdir()).glob("eyesol8-*"))
+
+
+@pytest.mark.parametrize("backend", ["gamescope", "xvfb", "wlroots"])
+def test_other_systems_get_a_linux_only_error(monkeypatch, backend):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    before = session_dirs()
+    with pytest.raises(SessionStartError, match="only on Linux.*darwin"):
+        Session.start(["true"], backend=backend)
+    assert session_dirs() == before
+
+
+@software_backends
+def test_missing_program_is_a_start_error(no_leaks, backend):
+    before = session_dirs()
+    with pytest.raises(SessionStartError, match=r"exit code 127(.|\n)*/no/such/prog: ") as exc:
+        Session.start(["/no/such/prog"], backend=backend)
+    assert "could not start '/no/such/prog'" in str(exc.value)
+    assert session_dirs() == before
+
+
+@software_backends
+def test_program_that_is_not_executable_is_a_start_error(no_leaks, backend, tmp_path):
+    program = tmp_path / "data.txt"
+    program.write_text("not a program")
+    with pytest.raises(SessionStartError, match=r"exit code 126(.|\n)*denied"):
+        Session.start([str(program)], backend=backend)
+
+
+@software_backends
+@pytest.mark.parametrize("code", [0, 3])
+def test_program_that_runs_briefly_is_not_a_start_error(no_leaks, backend, code):
+    # A size other than cage's own makes wlroots talk to cage after the start.
+    for _ in range(5):
+        s = Session.start(
+            ["sh", "-c", f"echo done; exit {code}"], backend=backend, width=640, height=360
+        )
+        result = s.stop()
+        assert (result.exit_code, result.last_lines) == (code, ["done"])
 
 
 def test_missing_gamescope_raises_clear_error(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setenv("PATH", str(tmp_path))
     with pytest.raises(MissingDependencyError, match="gamescope"):
         Session.start(["true"])
@@ -112,7 +157,7 @@ def test_wait_for_frame_times_out_without_a_window(no_leaks):
 
 @needs_gamescope
 def test_bad_cwd_raises_and_cleans_up(no_leaks, tmp_path):
-    before = set(Path(tempfile.gettempdir()).glob("eyesol8-*"))
+    before = session_dirs()
     with pytest.raises(FileNotFoundError):
         Session.start(["true"], cwd=tmp_path / "missing")
-    assert set(Path(tempfile.gettempdir()).glob("eyesol8-*")) == before
+    assert session_dirs() == before
